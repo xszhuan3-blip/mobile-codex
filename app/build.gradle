@@ -12,6 +12,7 @@ android {
         minSdk 29
         targetSdk 35
         versionCode 80
+        if (personalAgent) versionCode 81
         versionName '0.4.5'
         buildConfigField 'String', 'SOURCE_SHA', '"' + ((System.getenv('GITHUB_SHA') ?: 'local').take(12)) + '"'
         buildConfigField 'String', 'REPORT_RELAY_URL', '"https://mobile-codex-diagnostic-relay.vercel.app"'
@@ -44,7 +45,7 @@ android {
             if (suppliedSigningStore) signingConfig signingConfigs.provided
             if (personalAgent) {
                 applicationIdSuffix '.personal'
-                versionNameSuffix '-personal'
+                versionNameSuffix '-personal.2'
                 manifestPlaceholders = [appLabel: '我的 Agent']
             }
         }
@@ -58,6 +59,7 @@ android {
     testOptions { unitTests { returnDefaultValues = true; includeAndroidResources = true } }
     lint { abortOnError true }
 }
+if (personalAgent) android.sourceSets.debug.res.srcDir('src/personal/res')
 
 dependencies {
     implementation 'androidx.core:core:1.15.0'
