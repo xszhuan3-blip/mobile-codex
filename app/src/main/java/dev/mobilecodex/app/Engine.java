@@ -196,7 +196,7 @@ public final class Engine {
     public Engine(Context context) {
         this.context = context;
         usageWidgets = new UsageWidgetStore(context);
-        permissionMode = context.getSharedPreferences("settings", 0).getString("permissions", "workspace-write");
+        permissionMode = context.getSharedPreferences("settings", 0).getString("permissions", BuildConfig.DEFAULT_PERMISSION_MODE);
         approvalMode = context.getSharedPreferences("settings", 0).getString("approvalMode", "auto-review");
         documents = new DocumentStore(context);
         deviceDocuments = DocumentStore.forDevice(context);

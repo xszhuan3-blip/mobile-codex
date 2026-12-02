@@ -90,6 +90,8 @@ public class DeviceStorageTest {
         store.commit(store.prepare("mobile_create", obj("path", DIR + "/routing.txt", "content", "phone")));
         Engine engine = new Engine(context);
         try {
+            assertEquals(context.getPackageName().endsWith(".personal") ? "danger-full-access" : "workspace-write",
+                call(engine, "state", obj()).getString("permissions"));
             assertEquals("phone", call(engine, "files.read", obj("path", DIR + "/routing.txt", "fileScope", "device")).getString("content"));
             var mode = Engine.class.getDeclaredField("permissionMode"); mode.setAccessible(true); mode.set(engine, "read-only");
             assertThrows(java.util.concurrent.ExecutionException.class,
