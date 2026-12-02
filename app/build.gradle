@@ -1,6 +1,7 @@
 plugins { id 'com.android.application' }
 
 def suppliedSigningStore = System.getenv('MOBILE_CODEX_KEYSTORE')
+def personalAgent = providers.gradleProperty('personalAgent').orNull == 'true'
 
 android {
     namespace 'dev.mobilecodex.app'
@@ -39,13 +40,21 @@ android {
         }
     }
     buildTypes {
-        debug { if (suppliedSigningStore) signingConfig signingConfigs.provided }
+        debug {
+            if (suppliedSigningStore) signingConfig signingConfigs.provided
+            if (personalAgent) {
+                applicationIdSuffix '.personal'
+                versionNameSuffix '-personal'
+                manifestPlaceholders = [appLabel: '我的 Agent']
+            }
+        }
         release {
             debuggable false
             minifyEnabled false
             if (suppliedSigningStore) signingConfig signingConfigs.provided
         }
     }
+    defaultConfig.manifestPlaceholders = [appLabel: 'Mobile Codex']
     testOptions { unitTests { returnDefaultValues = true; includeAndroidResources = true } }
     lint { abortOnError true }
 }

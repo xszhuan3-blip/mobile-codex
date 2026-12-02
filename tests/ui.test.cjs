@@ -678,6 +678,53 @@ test('mobile settings expose full model, reasoning and permission controls',asyn
  assert.equal(calls.find(c=>c.action==='permissions.set').args.mode,'danger-full-access');
  assert.equal(d.getElementById('effort').value,'high');
 });
+test('GPT-6.2 models remain selectable with an older catalog and send their exact IDs',async()=>{
+ for(const modelId of ['gpt-6.2-astra','gpt-6.2-sol']) {
+  const {w,calls,snapshot}=setup({}, {mobile:true,language:'zh-Hans'});await tick();const d=w.document;
+  assert.equal(d.getElementById('model').value,'fixture-model','keep the existing default');
+  assert.equal(snapshot.models.length,1,'do not mutate the native catalog');
+  d.getElementById('composer-options').click();await tick();
+  d.getElementById('model-picker-model').click();await tick();
+  assert.equal(d.getElementById('model-catalog-status').hidden,false);
+  assert.match(d.getElementById('model-catalog-status').textContent,/账户支持/);
+  d.querySelector(`#model-list input[value="${modelId}"]`).click();await tick();
+  assert.equal(calls.some(c=>c.action==='chat.send'),false,'selection alone never sends a request');
+  assert.equal(d.getElementById('model').value,modelId);
+  assert.deepEqual([...d.getElementById('effort').options].map(o=>o.value),['low','medium','high','xhigh','max']);
+  assert.equal(d.getElementById('fast-mode').disabled,true,'do not invent Fast support');
+  const slider=d.getElementById('effort-slider');slider.value='4';slider.dispatchEvent(new w.Event('change'));await tick();
+  w.mobileCodexEvent('state',{...snapshot,models:[...snapshot.models]});
+  assert.equal(d.getElementById('model').value,modelId,'refreshing an older catalog keeps the selection');
+  assert.equal(d.querySelectorAll(`#model-list input[value="${modelId}"]`).length,1);
+  d.getElementById('prompt').value='Use the selected model';
+  d.getElementById('composer').dispatchEvent(new w.Event('submit',{cancelable:true}));await tick();
+  const request=calls.find(c=>c.action==='chat.send');
+  assert.equal(request.args.model,modelId);assert.equal(request.args.effort,'max');assert.equal(request.args.fastMode,false);
+ }
+});
+test('authoritative GPT-6.2 catalog entries replace fallback capabilities without duplicates',async()=>{
+ const {w,snapshot}=setup({}, {mobile:true});await tick();const d=w.document;
+ d.getElementById('model').value='gpt-6.2-astra';d.getElementById('model').dispatchEvent(new w.Event('change'));await tick();
+ d.getElementById('effort').value='max';d.getElementById('effort').dispatchEvent(new w.Event('change'));await tick();
+ const models=[...snapshot.models,
+  {id:'server-astra',model:'gpt-6.2-astra',displayName:'Server Astra',defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'medium'},{reasoningEffort:'high'}],serviceTiers:[{id:'priority',name:'Fast'}]},
+  {id:'gpt-6.2-sol',displayName:'Server Sol',supportedReasoningEfforts:[{reasoningEffort:'low'}]}
+ ];
+ w.mobileCodexEvent('state',{...snapshot,models});
+ assert.equal(models.length,3);assert.equal(d.getElementById('model').options.length,3);
+ assert.equal(d.querySelectorAll('#model-list input[value="gpt-6.2-astra"]').length,1);
+ assert.equal(d.querySelectorAll('#model-list input[value="gpt-6.2-sol"]').length,1);
+ assert.equal(d.getElementById('model-summary').textContent,'Server Astra');
+ assert.equal(d.getElementById('model').value,'gpt-6.2-astra');assert.equal(d.getElementById('effort').value,'medium');
+ assert.deepEqual([...d.getElementById('effort').options].map(o=>o.value),['medium','high']);
+ assert.equal(d.getElementById('model-catalog-status').hidden,true);assert.equal(d.getElementById('fast-mode').disabled,false);
+});
+test('an empty catalog does not claim that GPT-6.2 is available',async()=>{
+ const {w,snapshot}=setup();await tick();const d=w.document;
+ w.mobileCodexEvent('state',{...snapshot,models:[],account:{},authState:'signed_out'});
+ assert.equal(d.getElementById('model').value,'');assert.equal(d.querySelectorAll('#model-list input').length,0);
+ assert.equal(d.getElementById('model-catalog-status').hidden,true);
+});
 test('opening the model picker refreshes available models without waiting to show it',async()=>{
  let finish;
  const oldModels=[{id:'gpt-6-astra',displayName:'GPT-6-Astra'},{id:'gpt-5.6-sol',displayName:'GPT-5.6-Sol'}];
@@ -744,6 +791,69 @@ test('back closes the actual top dialog, then the mobile drawer, then yields to 
  assert.equal(d.getElementById('input-dialog').open,false);assert.equal(d.getElementById('tools-dialog').open,true);
  w.mobileCodexBack();d.querySelector('.topbar .sidebar-toggle').click();assert.equal(d.querySelector('main').inert,true);
  w.mobileCodexBack();assert.equal(d.querySelector('main').inert,false);assert.equal(w.mobileCodexBack(),false);
+});
+test('phone storage requires explicit Android access and does not change the chat workspace',async()=>{
+ const {w,calls,snapshot}=setup({}, {language:'zh-Hans'});await tick();const d=w.document;
+ d.getElementById('files-toggle').click();await tick();calls.length=0;
+ const scope=d.getElementById('file-scope');scope.value='device';scope.dispatchEvent(new w.Event('change'));await tick();
+ assert.match(d.getElementById('file-list').textContent,/请在设置中允许访问设备文件/);
+ assert.equal(calls.some(c=>c.action==='files.list'),false);
+ d.querySelector('#file-list button').click();await tick();assert.ok(calls.some(c=>c.action==='ui.storageAccess'));
+ w.mobileCodexEvent('state',{...snapshot,allFilesAccess:true,deviceStorageRoot:'/storage/emulated/0'});await tick();
+ assert.deepEqual(calls.filter(c=>c.action==='files.list').at(-1).args,{workspaceKey:'',fileScope:'device',path:''});
+ assert.equal(d.getElementById('file-scope').value,'device');assert.equal(d.getElementById('device-shortcuts').hidden,false);
+ assert.equal(calls.some(c=>c.action==='projects.select'||c.action==='files.pick'||c.action==='chat.new'),false);
+});
+test('phone storage shortcuts, text editing and new files use the device scope',async()=>{
+ const {w,calls,snapshot}=setup({'files.list':()=>({entries:[{name:'note.txt',path:'Download/note.txt',size:4}]}),'files.read':()=>({path:'Download/note.txt',content:'note',sha256:'original-hash'})});await tick();const d=w.document;
+ w.mobileCodexEvent('state',{...snapshot,allFilesAccess:true,deviceStorageRoot:'/storage/emulated/0'});
+ d.getElementById('files-toggle').click();await tick();d.getElementById('file-scope').value='device';d.getElementById('file-scope').dispatchEvent(new w.Event('change'));await tick();
+ d.getElementById('device-downloads').click();await tick();
+ assert.deepEqual(calls.filter(c=>c.action==='files.list').at(-1).args,{workspaceKey:'',fileScope:'device',path:'Download'});
+ assert.equal(d.getElementById('file-location').value,'/storage/emulated/0/Download');
+ d.querySelector('.file-row').click();await tick();assert.equal(d.getElementById('editor').value,'note');
+ assert.deepEqual(calls.filter(c=>c.action==='files.read').at(-1).args,{path:'Download/note.txt',workspaceKey:'',fileScope:'device'});
+ d.getElementById('editor').value='edited';d.getElementById('editor-save').click();await tick();await tick();
+ assert.deepEqual(calls.find(c=>c.action==='files.mutate').args,{operation:'mobile_write',arguments:{path:'Download/note.txt',expectedSha256:'original-hash',content:'edited'},workspaceKey:'',fileScope:'device'});
+ w.mobileCodexBack();d.getElementById('file-new').click();await tick();d.getElementById('input-value').value='codex1.txt';d.getElementById('input-confirm').click();await tick();await tick();
+ assert.deepEqual(calls.filter(c=>c.action==='files.mutate').at(-1).args,{operation:'mobile_create',arguments:{path:'Download/codex1.txt',content:''},workspaceKey:'',fileScope:'device'});
+});
+test('switching file locations rejects stale reads and keeps phone edits out of the workspace',async()=>{
+ let finish;const {w,calls,snapshot}=setup({'files.list':()=>({entries:[{name:'same.txt',path:'same.txt',size:4}]}),'files.read':m=>m.args.fileScope==='device'?{path:'same.txt',content:'phone',sha256:'phone-hash'}:new Promise(resolve=>finish=resolve)});await tick();const d=w.document;
+ w.mobileCodexEvent('state',{...snapshot,allFilesAccess:true});d.getElementById('files-toggle').click();await tick();d.querySelector('.file-row').click();await tick();
+ d.getElementById('file-scope').value='device';d.getElementById('file-scope').dispatchEvent(new w.Event('change'));await tick();
+ finish({path:'same.txt',content:'stale workspace',sha256:'old'});await tick();assert.equal(d.getElementById('editor-dialog').open,false);
+ d.querySelector('.file-row').click();await tick();d.getElementById('editor').value='unsaved phone';
+ d.getElementById('file-scope').value='workspace';d.getElementById('file-scope').dispatchEvent(new w.Event('change'));await tick();
+ assert.equal(d.getElementById('editor-dialog').open,false);assert.equal(d.getElementById('editor').value,'');
+ assert.equal(calls.some(c=>c.action==='files.mutate'),false);
+ d.getElementById('file-scope').value='device';d.getElementById('file-scope').dispatchEvent(new w.Event('change'));await tick();d.querySelector('.file-row').click();await tick();
+ assert.equal(d.getElementById('editor').value,'unsaved phone');
+});
+test('phone path navigation accepts storage aliases and rejects unrelated absolute paths',async()=>{
+ const {w,calls,snapshot}=setup();await tick();const d=w.document;
+ w.mobileCodexEvent('state',{...snapshot,allFilesAccess:true,deviceStorageRoot:'/storage/emulated/0'});d.getElementById('files-toggle').click();await tick();
+ d.getElementById('file-scope').value='device';d.getElementById('file-scope').dispatchEvent(new w.Event('change'));await tick();
+ d.getElementById('file-location').value='/sdcard/Documents';d.getElementById('file-location-form').dispatchEvent(new w.Event('submit',{cancelable:true}));await tick();
+ assert.equal(calls.filter(c=>c.action==='files.list').at(-1).args.path,'Documents');
+ const count=calls.filter(c=>c.action==='files.list').length;
+ d.getElementById('file-location').value='/data/data/other.app';d.getElementById('file-location-form').dispatchEvent(new w.Event('submit',{cancelable:true}));await tick();
+ assert.equal(calls.filter(c=>c.action==='files.list').length,count);assert.equal(d.getElementById('toast').hidden,false);
+});
+test('phone recovery previews and restores only in the phone scope',async()=>{
+ const {w,calls,snapshot}=setup({'recovery.list':()=>({entries:[{id:'backup-id',path:'Download/note.txt',timestamp:1}]}),'recovery.preview':()=>({id:'backup-id',path:'Download/note.txt',before:'before',after:'after',canRestore:true})});await tick();const d=w.document;
+ w.mobileCodexEvent('state',{...snapshot,allFilesAccess:true});d.getElementById('files-toggle').click();await tick();
+ d.getElementById('file-scope').value='device';d.getElementById('file-scope').dispatchEvent(new w.Event('change'));await tick();
+ d.getElementById('file-recovery').click();await tick();
+ assert.deepEqual(calls.find(c=>c.action==='recovery.list').args,{workspaceKey:'',fileScope:'device'});
+ d.querySelector('#recovery-list button').click();await tick();
+ assert.deepEqual(calls.find(c=>c.action==='recovery.preview').args,{workspaceKey:'',fileScope:'device',id:'backup-id'});
+ d.getElementById('change-restore').click();await tick();await tick();
+ assert.deepEqual(calls.find(c=>c.action==='recovery.restore').args,{workspaceKey:'',fileScope:'device',id:'backup-id'});
+ d.querySelector('#recovery-list button').click();await tick();
+ d.getElementById('file-scope').value='workspace';d.getElementById('file-scope').dispatchEvent(new w.Event('change'));await tick();
+ d.getElementById('change-restore').click();await tick();
+ assert.equal(calls.filter(c=>c.action==='recovery.restore').length,1);
 });
 test('file management uses labelled actions and protects unsaved editor changes',async()=>{
  const {w,calls}=setup({'files.list':()=>({entries:[{name:'test.md',path:'test.md',size:3}]}),'files.read':()=>({path:'test.md',content:'old',sha256:'hash'})});await tick();const d=w.document;
@@ -1474,10 +1584,65 @@ test('language switch preserves drafts, model content and editor values',async()
  d.getElementById('language').value='ko';d.getElementById('language').dispatchEvent(new w.Event('change'));await tick();await tick();
  assert.equal(d.getElementById('prompt').value,'기존 초안');assert.match(d.getElementById('settings').textContent,/설정/);
 });
-test('system locale defaults to English outside Korean and catalog copies match',async()=>{
+test('system locale defaults to English for unsupported languages and catalog copies match',async()=>{
  const {w}=setup({}, {language:'system',systemLanguage:'ja-JP'});await tick();
  assert.equal(w.document.documentElement.lang,'en');assert.match(w.document.getElementById('prompt').placeholder,/Ask Codex/);
  assert.deepEqual(JSON.parse(JSON.stringify(w.MobileCodexEnglish)), JSON.parse(fs.readFileSync('app/src/main/assets/translations-en.json','utf8')));
+});
+test('Chinese catalogs cover every UI key and preserve all named placeholders',async()=>{
+ const {w}=setup({}, {language:'zh-Hans'});await tick();
+ const english=JSON.parse(fs.readFileSync('app/src/main/assets/translations-en.json','utf8'));
+ const chinese=JSON.parse(fs.readFileSync('app/src/main/assets/translations-zh-Hans.json','utf8'));
+ assert.deepEqual(JSON.parse(JSON.stringify(w.MobileCodexChinese)),chinese);
+ assert.deepEqual(Object.keys(chinese).sort(),Object.keys(english).sort());
+ for(const key of Object.keys(english)) {
+  assert.ok(typeof chinese[key]==='string' && chinese[key].length>0,key);
+  assert.deepEqual((chinese[key].match(/\{[a-zA-Z]+\}/g)||[]).sort(),(english[key].match(/\{[a-zA-Z]+\}/g)||[]).sort(),key);
+ }
+});
+test('Simplified Chinese is selectable, saves through the native bridge and preserves user content',async()=>{
+ const {w,snapshot,calls}=setup({}, {language:'en'});await tick();const d=w.document;
+ const userText='설정 Settings 设置 /tmp/Settings.txt';
+ const messages=[{id:'user-zh',role:'user',text:userText},{id:'model-zh',role:'assistant',text:userText}];
+ w.mobileCodexEvent('state',{...snapshot,messages});
+ d.getElementById('prompt').value='拼音输入草稿 zhongwen';
+ d.getElementById('prompt').dispatchEvent(new w.Event('input'));
+ d.getElementById('editor').value='Settings = "설정"';
+ d.getElementById('instructions-editor').value='Custom instructions';
+ assert.equal(d.querySelector('#language option[value="zh-Hans"]').textContent,'简体中文');
+ calls.length=0;
+ for(const [language,label] of [['zh-Hans','设置'],['en','Settings'],['ko','설정'],['zh-Hans','设置']]) {
+  d.getElementById('language').value=language;d.getElementById('language').dispatchEvent(new w.Event('change'));await tick();await tick();
+  assert.equal(d.documentElement.lang,language);assert.match(d.getElementById('settings').textContent,new RegExp(label));
+  assert.equal(d.getElementById('prompt').value,'拼音输入草稿 zhongwen');
+  assert.equal(d.getElementById('editor').value,'Settings = "설정"');
+  assert.equal(d.getElementById('instructions-editor').value,'Custom instructions');
+  w.mobileCodexEvent('state',{...snapshot,messages});
+  assert.equal(d.querySelector('[data-id="user-zh"]').textContent,userText);
+  assert.ok(d.querySelector('[data-id="model-zh"]').textContent.includes(userText));
+ }
+ assert.ok(calls.some(c=>c.action==='ui.locale'&&c.args.language==='zh-Hans'));
+ assert.equal(w.localStorage.getItem('language'),'zh-Hans');
+ assert.equal(d.getElementById('phone-settings').textContent,'打开无障碍设置');
+ assert.equal(calls.some(c=>['runtime.stop','runtime.start','chat.send','config.save'].includes(c.action)),false);
+});
+test('Chinese device locales use Simplified Chinese and explicit choices override the device',async()=>{
+ for(const systemLanguage of ['zh-CN','zh-Hans','zh-SG','zh-TW']) {
+  const {w}=setup({}, {language:'system',systemLanguage});await tick();
+  assert.equal(w.document.documentElement.lang,'zh-Hans');
+  assert.equal(w.document.getElementById('prompt').placeholder,'询问 Codex');
+  assert.equal(w.MobileCodexLocale.t('알 수 없는 오류'),'未知错误');
+ }
+ const {w}=setup({}, {language:'en',systemLanguage:'zh-CN'});await tick();
+ assert.equal(w.document.documentElement.lang,'en');
+});
+test('a failed Chinese language save leaves the current language and draft intact',async()=>{
+ const {w}=setup({'ui.locale':()=>{throw Error('save failed');}},{language:'en'});await tick();
+ const d=w.document;d.getElementById('prompt').value='保留草稿';
+ d.getElementById('language').value='zh-Hans';d.getElementById('language').dispatchEvent(new w.Event('change'));await tick();
+ assert.equal(d.documentElement.lang,'en');assert.equal(d.getElementById('language').value,'en');
+ assert.equal(d.getElementById('prompt').value,'保留草稿');
+ assert.match(d.getElementById('toast').textContent,/save failed/);
 });
 test('inline dictation displays partial text, supports done and cancel, and cannot auto-send',async()=>{
  const {w,calls}=setup({}, {language:'en'});await tick();const d=w.document;

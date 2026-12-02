@@ -672,6 +672,11 @@ html[data-theme=dark] .composer-actions .fast-mode-button[aria-pressed=true]::be
 .panel-head .icon-button svg { width: 18px; height: 18px; }
 .file-search { flex: none; display: flex; align-items: center; gap: var(--s-2); min-height: 40px; margin: 0 var(--s-3) var(--s-2); padding: 0 var(--s-3); border-radius: var(--r-md); background: var(--fill-1); color: var(--text-3); }
 .file-search:focus-within { box-shadow: 0 0 0 2px var(--focus); }
+.file-location-bar { display: flex; flex: none; gap: 8px; margin: 0 var(--s-3) var(--s-2); }
+.file-location-bar select, .file-location-bar input { flex: 1; min-width: 0; width: 0; min-height: 40px; }
+.file-location-bar button { flex: none; min-height: 40px; padding: 6px 10px; }
+.device-shortcuts { display: flex; flex: none; flex-wrap: wrap; gap: 6px; margin: 0 var(--s-3) var(--s-2); }
+.device-shortcuts button { min-height: 36px; padding: 6px 10px; border-radius: var(--r-md); background: var(--fill-1); font-size: var(--fs-sm); }
 .file-search svg { width: 16px; height: 16px; }
 .file-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: none; font-size: var(--fs-md); color: var(--text); }
 .breadcrumbs { padding: var(--s-1) var(--s-4) var(--s-2); color: var(--text-3); font-size: var(--fs-xs); line-height: 1.5; overflow-wrap: anywhere; }

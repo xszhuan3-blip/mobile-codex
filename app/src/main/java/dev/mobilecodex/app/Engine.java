@@ -63,6 +63,7 @@ public final class Engine {
     private final Context context;
     private final UsageWidgetStore usageWidgets;
     public final DocumentStore documents;
+    private final DocumentStore deviceDocuments;
     final ImageStore images;
     final AttachmentStore attachments;
     public final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -198,6 +199,7 @@ public final class Engine {
         permissionMode = context.getSharedPreferences("settings", 0).getString("permissions", "workspace-write");
         approvalMode = context.getSharedPreferences("settings", 0).getString("approvalMode", "auto-review");
         documents = new DocumentStore(context);
+        deviceDocuments = DocumentStore.forDevice(context);
         images = new ImageStore(context);
         attachments = new AttachmentStore(context, images);
         try { codexHome = CodexHome.open(context); }
@@ -310,6 +312,7 @@ public final class Engine {
             "pendingDeletionCount", pendingDeletionCount(), "devtools", devTools.status(), "linux", linux.status(),
             "phone", PhoneUseService.status(context), "phoneToolsAvailable", active == null || active.optInt("phoneToolsVersion") >= 1,
             "permissions", permissionMode, "approvalMode", approvalMode, "allFilesAccess", (Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager() : context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED),
+            "deviceStorageRoot", Environment.getExternalStorageDirectory().getAbsolutePath(),
             "directWorkspace", documents.directDirectory() != null, "cwd", projectDirectory().getAbsolutePath(), "terminal", terminal.snapshot());
     }
     /** Return the most recent messages in their original chronological order. */
@@ -798,15 +801,18 @@ public final class Engine {
                         reply.complete(obj("ok", true), null);
                     }
                     case "terminal.run" -> reply.complete(runTerminal(args.getString("command")), null);
-                    case "files.list" -> { requireFileScope(args); reply.complete(documents.list(args.optString("path", "")), null); }
-                    case "files.search" -> { requireFileScope(args); reply.complete(documents.search(args.getString("query")), null); }
-                    case "files.read" -> { requireFileScope(args); reply.complete(documents.read(args.getString("path")), null); }
-                    case "files.mention" -> { requireFileScope(args); reply.complete(documents.mention(args.getString("path"), attachments), null); }
-                    case "images.read" -> { requireFileScope(args); reply.complete(readImage(args.getString("path")), null); }
-                    case "files.mutate" -> { requireFileScope(args); mutate(args.getString("operation"), args.getJSONObject("arguments"), true, reply); }
-                    case "recovery.list" -> reply.complete(obj("entries", documents.recoveryList()), null);
-                    case "recovery.preview" -> { requireScope(args); reply.complete(documents.previewRecovery(args.getString("id")), null); }
-                    case "recovery.restore" -> { ensureEngineIdle(); requireScope(args); JSONObject restore = documents.recoveryMutation(args.getString("id")); mutate(restore.getString("operation"), restore.getJSONObject("arguments"), true, reply); }
+                    case "files.list" -> reply.complete(fileDocuments(args).list(args.optString("path", "")), null);
+                    case "files.search" -> reply.complete(fileDocuments(args).search(args.getString("query")), null);
+                    case "files.read" -> reply.complete(fileDocuments(args).read(args.getString("path")), null);
+                    case "files.mention" -> reply.complete(fileDocuments(args).mention(args.getString("path"), attachments), null);
+                    case "images.read" -> {
+                        DocumentStore browser = fileDocuments(args);
+                        reply.complete(browser == deviceDocuments ? browser.image(args.getString("path"), images) : readImage(args.getString("path")), null);
+                    }
+                    case "files.mutate" -> mutate(fileDocuments(args), args.getString("operation"), args.getJSONObject("arguments"), true, reply);
+                    case "recovery.list" -> reply.complete(obj("entries", fileDocuments(args).recoveryList()), null);
+                    case "recovery.preview" -> { requireScope(args); reply.complete(fileDocuments(args).previewRecovery(args.getString("id")), null); }
+                    case "recovery.restore" -> { ensureEngineIdle(); requireScope(args); DocumentStore browser = fileDocuments(args); JSONObject restore = browser.recoveryMutation(args.getString("id")); mutate(browser, restore.getString("operation"), restore.getJSONObject("arguments"), true, reply); }
                     case "changes.list" -> { requireScope(args); reply.complete(changes.list(reviewDirectory()), null); }
                     case "changes.history" -> { requireScope(args); reply.complete(obj("entries", changes.history(reviewDirectory())), null); }
                     case "changes.preview" -> { requireScope(args); reply.complete(changes.preview(reviewDirectory(), args.getString("path")), null); }
@@ -1588,6 +1594,14 @@ public final class Engine {
     private void requireFileScope(JSONObject args) throws IOException {
         // Older packaged UIs omitted this field. Scoped requests must match before any I/O.
         if (args.has("workspaceKey")) requireScope(args);
+    }
+    private DocumentStore fileDocuments(JSONObject args) throws IOException {
+        requireFileScope(args);
+        return switch (args.optString("fileScope", "workspace")) {
+            case "workspace" -> documents;
+            case "device" -> deviceDocuments;
+            default -> throw new IOException(t("파일 위치가 올바르지 않습니다."));
+        };
     }
     private void requireChatScope(JSONObject args) throws IOException {
         if (args.has("expectedThreadId") && !args.optString("expectedThreadId").equals(threadId)) throw new IOException(t("대화가 바뀌었습니다. 현재 대화에서 다시 보내 주세요."));
@@ -2471,15 +2485,16 @@ public final class Engine {
                         throw new IOException(t("읽기 전용 모드에서는 화면 조회만 가능합니다. 조작하려면 작업 권한을 변경해 주세요."));
                     connection.respond(id, PhoneUseService.execute(context, tool, args));
                 } else if (ToolCatalog.WRITE.contains(tool)) {
-                    mutate(tool, args, false, (result, error) -> {
+                    mutate(fileDocuments(args), tool, args, false, (result, error) -> {
                         try { connection.respond(id, ToolCatalog.result(error == null, error == null ? result.toString() : error.getMessage())); }
                         catch (IOException ignored) {}
                     });
                 } else {
+                    DocumentStore browser = fileDocuments(args);
                     JSONObject result = switch (tool) {
-                        case "mobile_list" -> documents.list(args.optString("path", ""));
-                        case "mobile_search" -> documents.search(args.getString("query"));
-                        case "mobile_read" -> documents.read(args.getString("path"));
+                        case "mobile_list" -> browser.list(args.optString("path", ""));
+                        case "mobile_search" -> browser.search(args.getString("query"));
+                        case "mobile_read" -> browser.read(args.getString("path"));
                         default -> throw new IOException(t("알 수 없는 파일 도구입니다."));
                     };
                     connection.respond(id, ToolCatalog.result(true, result.toString()));
@@ -2491,14 +2506,17 @@ public final class Engine {
         }
     }
     private void mutate(String operation, JSONObject args, boolean interactive, Reply reply) throws Exception {
+        mutate(documents, operation, args, interactive, reply);
+    }
+    private void mutate(DocumentStore browser, String operation, JSONObject args, boolean interactive, Reply reply) throws Exception {
         if (!ToolCatalog.WRITE.contains(operation)) throw new IOException(t("지원하지 않는 파일 작업입니다."));
         if (permissionMode.equals("read-only")) throw new IOException(t("현재 읽기 전용 모드입니다. 권한 설정을 변경해 주세요."));
         if (pendingApproval != null && !pendingApproval.decision.isDone()) throw new IOException(t("다른 변경 사항을 확인 중입니다. 한 번에 하나씩 요청해 주세요."));
-        DocumentStore.Mutation mutation = documents.prepare(operation, args);
+        DocumentStore.Mutation mutation = browser.prepare(operation, args);
         if (!interactive) {
-            JSONObject result = documents.commit(mutation); filesChanged(result); reply.complete(result, null); return;
+            JSONObject result = browser.commit(mutation); filesChanged(result); reply.complete(result, null); return;
         }
-        Approval approval = new Approval(mutation.title, mutation.preview);
+        Approval approval = new Approval((browser == deviceDocuments ? t("휴대폰 저장소") + " · " : "") + mutation.title, mutation.preview);
         String approvalWorkspaceKey = documents.key();
         pendingApproval = approval;
         String approvalThread = threadId;
@@ -2513,7 +2531,7 @@ public final class Engine {
                 if (finishedApprovalSession != null) { finishedApprovalSession.put("approvalPending", false); persist(); publish(); }
                 if (error != null || !Boolean.TRUE.equals(approved)) throw new IOException(t("사용자가 변경을 취소했습니다."));
                 if (!approvalWorkspaceKey.equals(documents.key())) throw new IOException(t("프로젝트가 바뀌었습니다. 다시 열어 주세요."));
-                JSONObject result = documents.commit(mutation);
+                JSONObject result = browser.commit(mutation);
                 filesChanged(result); reply.complete(result, null);
             } catch (Throwable e) { reply.complete(null, unwrap(e)); }
             finally { drainAgentConsents(); }
@@ -2651,6 +2669,9 @@ public final class Engine {
             JSONObject tool=all.getJSONObject(i);String name=tool.optString("name");
             if(name.equals("mobile_consult_pro"))continue;
             if(mode.equals("read")&&!ToolCatalog.READ.contains(name)&&!Set.of("mobile_phone_status","mobile_phone_apps","mobile_phone_screen").contains(name))continue;
+            // Room participants retain their project-scoped lease.
+            if(ToolCatalog.READ.contains(name)||ToolCatalog.WRITE.contains(name))
+                tool.getJSONObject("inputSchema").getJSONObject("properties").remove("fileScope");
             out.put(mcp?obj("name",name,"description",tool.optString("description"),"inputSchema",tool.getJSONObject("inputSchema")):tool);
         }
         return out;
@@ -2658,6 +2679,8 @@ public final class Engine {
     private void roomTool(JSONObject lease,String tool,JSONObject args,Reply reply) throws Exception {
         String mode=lease.optString("mode"),key=lease.optString("projectKey"),roomId=lease.optString("roomId");
         boolean read=ToolCatalog.READ.contains(tool)||Set.of("mobile_phone_status","mobile_phone_apps","mobile_phone_screen").contains(tool);
+        if((ToolCatalog.READ.contains(tool)||ToolCatalog.WRITE.contains(tool))&&!args.optString("fileScope","workspace").equals("workspace"))
+            throw new IOException(t("이 에이전트에게 허용되지 않은 도구입니다."));
         if(mode.equals("chat")||(!read&&!mode.equals("write")))throw new IOException(t("이 에이전트에게 허용되지 않은 도구입니다."));
         if(!read&&permissionMode.equals("read-only"))throw new IOException(t("앱의 파일 권한이 읽기 전용입니다."));
         if(!read&&roomCommand!=null&&roomCommand.isAlive())throw new IOException(t("승인한 명령이 실행 중입니다. 명령이 끝난 뒤 다음 작업을 요청해 주세요."));

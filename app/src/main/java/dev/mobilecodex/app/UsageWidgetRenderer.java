@@ -13,7 +13,13 @@ final class UsageWidgetRenderer {
     /** The bitmap is the only content, so it is drawn near device resolution within a bounded memory budget. */
     private static final float MAX_PIXELS = 1_000_000f;
     static String name(String provider) { return switch (provider) { case "claude" -> "Claude"; case "agy" -> "Gemini"; default -> "Codex"; }; }
-    private static boolean korean(Context context) { return AppLanguage.locale(context).getLanguage().equals("ko"); }
+    private static String localized(Context context, String english, String korean, String chinese) {
+        return switch (AppLanguage.locale(context).getLanguage()) {
+            case "ko" -> korean;
+            case "zh" -> chinese;
+            default -> english;
+        };
+    }
     private static String tail(String label) {
         int separator = label.lastIndexOf(" · ");
         return separator >= 0 ? label.substring(separator + 3) : label;
@@ -28,11 +34,11 @@ final class UsageWidgetRenderer {
         int separator = label.lastIndexOf(" · ");
         if (separator >= 0) return label.substring(0, separator + 3) + label(context, label.substring(separator + 3));
         return switch (kind(label)) {
-            case "session" -> korean(context) ? "5시간" : "5 hours";
-            case "week" -> korean(context) ? "주간" : "Weekly";
-            case "daily" -> korean(context) ? "일간" : "Daily";
-            case "primary" -> korean(context) ? "기본" : "Primary";
-            case "secondary" -> korean(context) ? "추가" : "Secondary";
+            case "session" -> localized(context, "5 hours", "5시간", "5 小时");
+            case "week" -> localized(context, "Weekly", "주간", "每周");
+            case "daily" -> localized(context, "Daily", "일간", "每日");
+            case "primary" -> localized(context, "Primary", "기본", "主要");
+            case "secondary" -> localized(context, "Secondary", "추가", "次要");
             default -> label;
         };
     }
@@ -50,17 +56,17 @@ final class UsageWidgetRenderer {
         return separator < 0 ? label(context, label) : chipLabel(context, label) + " · " + label.substring(0, separator).replaceFirst("(?i)\\s+models$", "");
     }
     private static String state(Context context, UsageWidgetData data) {
-        boolean ko = korean(context);
-        return data.status().equals("signed_out") ? (ko ? "로그인 필요" : "Sign in")
-            : data.limits().isEmpty() ? (ko ? "확인 필요" : "No reading") : (ko ? "갱신 필요" : "Refresh needed");
+        return data.status().equals("signed_out") ? localized(context, "Sign in", "로그인 필요", "需要登录")
+            : data.limits().isEmpty() ? localized(context, "No reading", "확인 필요", "尚未检查")
+            : localized(context, "Refresh needed", "갱신 필요", "需要刷新");
     }
     static String description(Context context, String provider, UsageWidgetData data) {
         long now = System.currentTimeMillis();
         StringBuilder text = new StringBuilder(name(provider));
         for (UsageWidgetData.Limit limit : data.current(now)) text.append(", ").append(label(context, limit.label()))
-            .append(korean(context) ? " 남은 " : " remaining ").append(Math.round(limit.remaining())).append('%');
+            .append(localized(context, " remaining ", " 남은 ", " 剩余 ")).append(Math.round(limit.remaining())).append('%');
         if (data.current(now).isEmpty()) text.append(", ").append(state(context, data));
-        if (data.updatedAt() > 0) text.append(", ").append(korean(context) ? "마지막 확인 " : "Last checked ")
+        if (data.updatedAt() > 0) text.append(", ").append(localized(context, "Last checked ", "마지막 확인 ", "上次检查 "))
             .append(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, AppLanguage.locale(context)).format(new Date(data.updatedAt())));
         return text.toString();
     }
@@ -248,9 +254,9 @@ final class UsageWidgetRenderer {
     private static String compactLabel(Context context, String label) {
         String tail = tail(label);
         return switch (kind(tail)) {
-            case "session" -> "5h";
-            case "week" -> "7d";
-            case "daily" -> "1d";
+            case "session" -> localized(context, "5h", "5h", "5小时");
+            case "week" -> localized(context, "7d", "7d", "7天");
+            case "daily" -> localized(context, "1d", "1d", "1天");
             default -> {
                 String localized = label(context, tail);
                 yield localized.length() > 3 ? localized.substring(0, 2) : localized;
@@ -260,20 +266,23 @@ final class UsageWidgetRenderer {
     private static String stamp(Context context, UsageWidgetData data, long now) {
         if (data.updatedAt() == 0) return state(context, data);
         long age = Math.max(0, (now - data.updatedAt()) / 60000);
-        return age < 1 ? (korean(context) ? "방금 확인" : "Just checked")
-            : age < 60 ? age + (korean(context) ? "분 전" : "m ago")
-            : age < 1440 ? age / 60 + (korean(context) ? "시간 전" : "h ago") : age / 1440 + (korean(context) ? "일 전" : "d ago");
+        return age < 1 ? localized(context, "Just checked", "방금 확인", "刚刚检查")
+            : age < 60 ? age + localized(context, "m ago", "분 전", "分钟前")
+            : age < 1440 ? age / 60 + localized(context, "h ago", "시간 전", "小时前")
+            : age / 1440 + localized(context, "d ago", "일 전", "天前");
     }
     private static String duration(Context context, long resetsAt, long now) {
         long minutes = (resetsAt - now + 59999) / 60000;
-        if (korean(context)) return minutes >= 60 ? minutes / 60 + "시간 " + minutes % 60 + "분" : minutes + "분";
-        return minutes >= 60 ? minutes / 60 + "h " + minutes % 60 + "m" : minutes + "m";
+        String hours = localized(context, "h ", "시간 ", "小时 ");
+        String minute = localized(context, "m", "분", "分钟");
+        return minutes >= 60 ? minutes / 60 + hours + minutes % 60 + minute : minutes + minute;
     }
     private static String reset(Context context, long resetsAt, long now) {
-        return duration(context, resetsAt, now) + (korean(context) ? " 후 초기화" : " to reset");
+        return duration(context, resetsAt, now) + localized(context, " to reset", " 후 초기화", "后重置");
     }
     private static String resetShort(Context context, long resetsAt, long now) {
-        return korean(context) ? duration(context, resetsAt, now) + " 후" : "in " + duration(context, resetsAt, now);
+        String duration = duration(context, resetsAt, now);
+        return localized(context, "in " + duration, duration + " 후", duration + "后");
     }
     private static void text(Canvas canvas, Paint paint, String value, float x, float y, float size, int color, float width, boolean bold) {
         if (width <= 0) return;

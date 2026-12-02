@@ -16,6 +16,7 @@
   let viewerImages = [], viewerIndex = 0, viewerGroup = null;
   let seq = 0, state = {messages: [], sessions: [], projects: [], models: [], accounts: [], account: {}, authState:'unknown', rateLimits: {}, workspace: {}}, folder = '', openedFile = null, login = null, inputResolve = null, toastTimer, fileSeq = 0, modelKey = '', modelRefreshGeneration = 0, displayedRequest = null, projectMenuFocus = null, projectMenuActionClosing = false;
   let fileContextGeneration = 0, fileReadSeq = 0, fileInputContext = null, searchTimer;
+  let fileStorageScope = localStorage.getItem('file-storage-scope') === 'device' ? 'device' : 'workspace';
   const fileDrafts = new Map();
   let draftContext = {attachments: [], mentions: [], skills: [], consultPro:false}, draftOptions = {model:'', effort:''}, autocomplete = {items: [], index: -1, token: '', type: '', version: 0};
   const handledReceipts = new Set(), handledVoiceReceipts = new Set();
@@ -1462,14 +1463,26 @@
     state.phone = {...state.phone, enabled:false, status:t('휴대폰 제어 꺼짐')}; renderPhone();
   }
   function accountNeedsLogin() { return state.authState ? state.authState === 'signed_out' : !!state.ready && !C.isLoggedIn(state.account); }
+  function selectableModels(models) {
+    const catalog = Array.isArray(models) ? models : [];
+    if (!catalog.length) return catalog;
+    // Older Android runtimes may not list newly released models. Keep the
+    // server's entries and defaults authoritative, and send explicit model IDs.
+    // Reasoning options: https://developers.openai.com/api/docs/guides/deployment-checklist
+    const latest = [['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol']];
+    return catalog.concat(latest.filter(([id]) => !catalog.some(m => (m.model || m.id) === id)).map(([id, displayName]) => ({
+      id, model:id, displayName, catalogFallback:true, defaultReasoningEffort:'medium',
+      supportedReasoningEfforts:['low','medium','high','xhigh','max'].map(reasoningEffort => ({reasoningEffort}))
+    })));
+  }
   function render(next) {
     const previousAccountScope = accountScope(state.account), nextAccountScope = accountScope(next.account);
     if (previousAccountScope !== nextAccountScope) { usageGeneration++; resetCredits = null; resetCreditBusy = false; resetCreditIdempotencyKey = ''; resetCreditSelectedId = ''; resetCreditScope = nextAccountScope; }
     const changedThread = state.threadId !== next.threadId;
     const changedFileContext = fileWorkspaceScope(state) !== fileWorkspaceScope(next);
     if (changedFileContext) resetFileContext();
-    setDraftScope(next); state = historySnapshot(next, changedThread);
-    state.models ||= []; state.messages ||= []; state.projects ||= []; state.accounts ||= []; state.workspace ||= {}; state.account ||= {}; state.rateLimits ||= {}; setCharacterState(state.characters);
+    setDraftScope(next); state = {...historySnapshot(next, changedThread), models:selectableModels(next.models)};
+    state.messages ||= []; state.projects ||= []; state.accounts ||= []; state.workspace ||= {}; state.account ||= {}; state.rateLimits ||= {}; setCharacterState(state.characters);
     const logged = C.isLoggedIn(state.account), selected = state.workspace.selected;
     const name = selected ? state.workspace.name : t('일반 대화');
     $('project-label').textContent = workspaceFolderLabel(); $('context-folder').textContent = workspaceFolderLabel(); $('header-project').textContent = name;
@@ -1525,6 +1538,7 @@
     syncPermissionControls(state.permissions, anyBusy);
     syncApprovalControl(anyBusy);
     renderModelList();
+    $('model-catalog-status').hidden = !state.models.some(m => m.catalogFallback);
     if (changedThread) { following = true; $('event-log').replaceChildren(); $('messages').replaceChildren(); }
     updateSend(); optionsSummary(); drawUpdates(updateState);
     drawMessages();
@@ -1553,9 +1567,26 @@
     $('device-code').textContent = login.userCode; $('open-login').disabled = false;
   }
   function fileWorkspaceScope(snapshot = state) {
-    return JSON.stringify([accountScope(snapshot.account), snapshot.workspace?.key || '', !!snapshot.workspace?.selected, snapshot.workspace?.available !== false, snapshot.cwd || '']);
+    return JSON.stringify([accountScope(snapshot.account), snapshot.workspace?.key || '', !!snapshot.workspace?.selected, snapshot.workspace?.available !== false, snapshot.cwd || '', fileStorageScope,
+      fileStorageScope === 'device' ? [!!snapshot.allFilesAccess, snapshot.deviceStorageRoot || ''] : null]);
   }
-  function fileContext() { return {scope:fileWorkspaceScope(), workspaceKey:state.workspace?.key || '', generation:fileContextGeneration}; }
+  function fileContext() { return {scope:fileWorkspaceScope(), workspaceKey:state.workspace?.key || '', fileScope:fileStorageScope, generation:fileContextGeneration}; }
+  function fileRequestScope(context) { return {workspaceKey:context.workspaceKey, ...(context.fileScope === 'device' ? {fileScope:'device'} : {})}; }
+  function renderFileLocation() {
+    const device = fileStorageScope === 'device';
+    $('file-scope').value = fileStorageScope;
+    $('device-shortcuts').hidden = !device; $('file-location-form').hidden = !device;
+    $('file-location').value = device ? (state.deviceStorageRoot || '/storage/emulated/0') + (folder ? '/' + folder : '') : '';
+  }
+  function relativeDevicePath(value) {
+    let path = value.trim().replace(/\/+$/, '');
+    for (const root of [state.deviceStorageRoot || '/storage/emulated/0', '/sdcard']) {
+      if (path === root) return '';
+      if (path.startsWith(root + '/')) return path.slice(root.length + 1);
+    }
+    if (path.startsWith('/')) throw new Error(t('휴대폰 저장소 안의 경로를 입력해 주세요.'));
+    return path;
+  }
   function sameFileContext(context) { return !!context && context.scope === fileWorkspaceScope() && context.generation === fileContextGeneration; }
   function requireFileContext(context) { if (!sameFileContext(context)) throw new Error(t('프로젝트가 바뀌었습니다. 다시 열어 주세요.')); }
   function fileDraftKey(context, path) { return JSON.stringify([context.scope, path]); }
@@ -1594,11 +1625,17 @@
   async function pickFolder(projectKey = '') { if (projectWorkBusy()) return; const result = await call('files.pick', projectKey ? {projectKey} : {}); if (!result.cancelled) { folder = ''; $('file-query').value = ''; if (!$('file-panel').hidden) await listFiles(); } }
   async function listFiles(query = '') {
     const context = fileContext(), requestedFolder = folder, version = ++fileSeq;
-    if (!workspaceFilesAvailable()) { $('file-list').replaceChildren(button(t('작업 폴더 선택'), pickFolder)); return; }
+    renderFileLocation();
+    if (context.fileScope === 'device' && !state.allFilesAccess) {
+      $('breadcrumbs').textContent = t('휴대폰 저장소'); $('file-up').disabled = true;
+      $('file-list').replaceChildren(node('p', t('설정에서 기기 파일 접근을 허용해 주세요.'), 'empty-note'), button(t('기기 파일 접근 허용'), () => call('ui.storageAccess')));
+      return;
+    }
+    if (context.fileScope !== 'device' && !workspaceFilesAvailable()) { $('file-list').replaceChildren(button(t('작업 폴더 선택'), pickFolder)); return; }
     $('file-list').replaceChildren(node('p', t('불러오는 중…'), 'empty-note'));
-    const result = await call(query ? 'files.search' : 'files.list', {workspaceKey:context.workspaceKey, ...(query ? {query} : {path:requestedFolder})});
+    const result = await call(query ? 'files.search' : 'files.list', {...fileRequestScope(context), ...(query ? {query} : {path:requestedFolder})});
     if (version !== fileSeq || !sameFileContext(context)) return;
-    $('breadcrumbs').textContent = query ? t('검색: ') + query : workspaceFolderLabel() + (requestedFolder ? ' / ' + requestedFolder : '');
+    $('breadcrumbs').textContent = query ? t('검색: ') + query : (context.fileScope === 'device' ? t('휴대폰 저장소') : workspaceFolderLabel()) + (requestedFolder ? ' / ' + requestedFolder : '');
     $('file-up').disabled = !requestedFolder || !!query; $('file-list').replaceChildren();
     for (const entry of result.entries || []) {
       const row = node('div', null, 'file-entry');
@@ -1612,11 +1649,11 @@
   async function openFile(path, context = fileContext()) {
     requireFileContext(context); const version = ++fileReadSeq;
     if (/\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(path)) {
-      const image = await call('images.read', {path, workspaceKey:context.workspaceKey});
+      const image = await call('images.read', {path, ...fileRequestScope(context)});
       if (version === fileReadSeq && sameFileContext(context)) previewImage(image);
       return;
     }
-    const result = await call('files.read', {path, workspaceKey:context.workspaceKey});
+    const result = await call('files.read', {path, ...fileRequestScope(context)});
     if (version !== fileReadSeq || !sameFileContext(context)) return;
     rememberFileDraft();
     const draft = fileDrafts.get(fileDraftKey(context, result.path || path));
@@ -1630,7 +1667,7 @@
   }
   async function mutate(operation, args, context = fileContext(), applied) {
     requireFileContext(context);
-    const result = await call('files.mutate', {operation, arguments:args, workspaceKey:context.workspaceKey});
+    const result = await call('files.mutate', {operation, arguments:args, ...fileRequestScope(context)});
     if (applied) applied(result);
     requireFileContext(context); toast(t('적용했습니다.'));
     if (!$('file-panel').hidden) {
@@ -1646,7 +1683,7 @@
     const action = (label, fn, cls) => button(label, async () => { close('file-actions-dialog'); await fn(); }, cls);
     $('file-actions').replaceChildren(
       action(t('이름 변경'), async () => { const name = await fileInput(context, t('이름 변경'), t('새 이름'), entry.name); if (name) await mutate('mobile_rename', {path:entry.path, name}, context, result => relocateFileDraft(context, entry.path, result.path || C.join(C.parent(entry.path), name))); }),
-      action(t('이동'), async () => { const destination = await fileInput(context, t('이동'), t('작업 폴더 기준 대상 폴더 경로 (루트는 빈칸)')); if (destination !== null) await mutate('mobile_move', {path:entry.path, destination}, context, result => relocateFileDraft(context, entry.path, result.path || C.join(destination, C.basename(entry.path)))); }),
+      action(t('이동'), async () => { let destination = await fileInput(context, t('이동'), t(context.fileScope === 'device' ? '휴대폰 저장소 기준 대상 폴더 경로 (루트는 빈칸)' : '작업 폴더 기준 대상 폴더 경로 (루트는 빈칸)')); if (destination !== null) { if (context.fileScope === 'device') destination = relativeDevicePath(destination); await mutate('mobile_move', {path:entry.path, destination}, context, result => relocateFileDraft(context, entry.path, result.path || C.join(destination, C.basename(entry.path)))); } }),
       action(t('삭제'), () => mutate('mobile_delete', {path:entry.path}, context), 'secondary-button danger')
     );
     show('file-actions-dialog');
@@ -1659,7 +1696,7 @@
     const file = currentEditor(), content = $('editor').value;
     const result = await mutate('mobile_write', {path:file.path, expectedSha256:file.sha256, content}, file.context);
     if (openedFile !== file) return;
-    const saved = await call('files.read', {path:result.path || file.path, workspaceKey:file.context.workspaceKey});
+    const saved = await call('files.read', {path:result.path || file.path, ...fileRequestScope(file.context)});
     if (openedFile !== file || !sameFileContext(file.context)) return;
     openedFile = {...saved, context:file.context}; rememberFileDraft();
   }
@@ -1724,13 +1761,14 @@
     if(diff.approximate)box.append(node('span',t('큰 변경 구간은 간략히 비교했습니다. 표시된 문맥 밖의 변경도 확인하세요.')+'\n','diff-context'));
     if(diff.truncated)box.append(node('span',t('… 일부 변경 내용은 생략했습니다. 파일 탐색기에서 전체 내용을 확인하세요.')+'\n','diff-context'));
   }
-  async function previewChange(kind, value) {
-    const generation=++changesGeneration, scope=reviewScope(), args=reviewArgs(kind==='git'?{path:value}:{id:value});
+  async function previewChange(kind, value, context = null) {
+    if (context) requireFileContext(context);
+    const generation=++changesGeneration, scope=reviewScope(), args={...reviewArgs(kind==='git'?{path:value}:{id:value}), ...(context ? fileRequestScope(context) : {})};
     selectedChange=null; $('change-restore').disabled=true; $('changes-status').textContent=t('파일 내용을 확인하는 중…');
     const action=kind==='git'?'changes.preview':kind==='backup'?'changes.backupPreview':'recovery.preview';
     try {
-      const data=await call(action,args); if(generation!==changesGeneration || scope!==reviewScope())return;
-      selectedChange={kind,data,workspaceKey:args.workspaceKey};
+      const data=await call(action,args); if(generation!==changesGeneration || scope!==reviewScope() || (context && !sameFileContext(context)))return;
+      selectedChange={kind,data,workspaceKey:args.workspaceKey,context};
       $('change-path').textContent=data.path; $('change-note').textContent=data.note || '';
       if (data.previewLimited) $('change-diff').textContent = t('텍스트 전체를 표시할 수 없는 파일입니다.\n이전: ') + data.before + '\nSHA-256: ' + data.beforeSha256 + t('\n현재: ') + data.after + '\nSHA-256: ' + data.afterSha256;
       else showFileDiff(data.before,data.after);
@@ -1756,20 +1794,36 @@
   }
   async function restoreChange() {
     const selected=selectedChange; if(!selected || !selected.data.canRestore || restoringChange)return;
+    if(selected.context)requireFileContext(selected.context);
     if(selected.workspaceKey!==(state.workspace?.key || ''))throw new Error(t('프로젝트가 바뀌었습니다.'));
     if(!confirm(selected.data.path+'\n'+(selected.data.actionLabel || t('복원'))+t('할까요?')))return;
     restoringChange=true; $('change-restore').disabled=true;
     try {
-      const args={workspaceKey:selected.workspaceKey};
-      if(selected.kind==='saf')args.id=selected.data.id;else args.token=selected.data.token;
-      await call(selected.kind==='saf'?'recovery.restore':'changes.restore',args);
+      const isDocument = ['saf','device'].includes(selected.kind);
+      const args={workspaceKey:selected.workspaceKey, ...(selected.context ? fileRequestScope(selected.context) : {})};
+      if(isDocument)args.id=selected.data.id;else args.token=selected.data.token;
+      await call(isDocument?'recovery.restore':'changes.restore',args);
       toast(t('파일 내용을 복원했습니다.'));
-      if(selected.workspaceKey===(state.workspace?.key || '')) { if(selected.kind==='saf'){close('changes-dialog');await recovery();}else await loadChanges(); if(!$('file-panel').hidden)await listFiles(); }
+      if(selected.workspaceKey===(state.workspace?.key || '')) { if(isDocument){close('changes-dialog');await recovery(selected.context);}else await loadChanges(); if(!$('file-panel').hidden)await listFiles(); }
     } finally { restoringChange=false; if(selectedChange===selected)$('change-restore').disabled=false; }
   }
-  async function recovery() {
-    show('recovery-dialog'); const {entries} = await call('recovery.list'); $('recovery-list').replaceChildren();
-    for (const entry of entries || []) { const row = node('div', null, 'recovery-item'), desc = node('div'); desc.append(node('strong', entry.path), node('small', new Date(entry.timestamp).toLocaleString(L.language()))); row.append(desc, button(t('비교 / 복원'), async () => { close('recovery-dialog'); show('changes-dialog'); await previewChange('saf',entry.id); }), button(t('다른 위치에 저장'), () => call('recovery.export', {id: entry.id, name: C.basename(entry.path)}))); $('recovery-list').append(row); }
+  async function recovery(context = null) {
+    if (context) requireFileContext(context);
+    const scope = reviewScope();
+    show('recovery-dialog'); $('recovery-list').replaceChildren();
+    const {entries} = await call('recovery.list', context ? fileRequestScope(context) : {});
+    if (scope !== reviewScope() || (context && !sameFileContext(context))) return;
+    for (const entry of entries || []) {
+      const row = node('div', null, 'recovery-item'), desc = node('div');
+      desc.append(node('strong', entry.path), node('small', new Date(entry.timestamp).toLocaleString(L.language())));
+      row.append(desc, button(t('비교 / 복원'), async () => {
+        if (context) requireFileContext(context);
+        close('recovery-dialog'); show('changes-dialog'); $('changes-list').replaceChildren();
+        await previewChange(context?.fileScope === 'device' ? 'device' : 'saf', entry.id, context);
+      }));
+      if (context?.fileScope !== 'device') row.append(button(t('다른 위치에 저장'), () => call('recovery.export', {id:entry.id, name:C.basename(entry.path)})));
+      $('recovery-list').append(row);
+    }
     if (!entries?.length) $('recovery-list').append(node('p', t('저장된 복구 사본이 없습니다.'), 'empty-note'));
   }
   let toolsScope = "", toolsGeneration = 0, toolsTab = 0, toolsQuery = "";
@@ -1779,7 +1833,7 @@
     const date = new Date(value * 1000); if (!Number.isFinite(date.getTime())) return '';
     const options = {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'};
     if (date.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
-    return date.toLocaleString(L.language() === 'ko' ? 'ko-KR' : 'en-US', options);
+    return date.toLocaleString(L.language(), options);
   }
   function usageDuration(value) {
     if (value === 10080) return t('주간 한도');
@@ -2282,6 +2336,18 @@
    setFilePanelOpen(false);
    ['files-toggle'].forEach(id => on(id, async () => { closeToolMenu(); setFilePanelOpen($('file-panel').hidden); sidebar(false); if (!$('file-panel').hidden) await listFiles(); }));
   on('file-close', () => setFilePanelOpen(false)); on('file-up', async () => { folder = C.parent(folder); await listFiles(); });
+  on('file-scope', async () => {
+    const next = $('file-scope').value;
+    if (!['workspace','device'].includes(next) || next === fileStorageScope) return;
+    resetFileContext(); fileStorageScope = next; localStorage.setItem('file-storage-scope', next); await listFiles();
+  }, 'change');
+  on('file-refresh', () => listFiles($('file-query').value.trim()));
+  on('file-recovery', () => recovery(fileContext()));
+  on('file-location-form', async () => { folder = relativeDevicePath($('file-location').value); $('file-query').value = ''; await listFiles(); }, 'submit');
+  document.querySelectorAll('[data-device-path]').forEach(control => on(control.id, async () => {
+    if (fileStorageScope !== 'device') return;
+    folder = control.dataset.devicePath; $('file-query').value = ''; await listFiles();
+  }));
   on('file-query', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => listFiles($('file-query').value.trim()).catch(e => toast(e.message)), 300); }, 'input');
   ['file-new', 'folder-new'].forEach(id => on(id, async () => { const context = fileContext(), destination = folder; const name = await fileInput(context, id === 'file-new' ? t('새 파일') : t('새 폴더'), t('이름을 입력하세요.')); if (name) await mutate(id === 'file-new' ? 'mobile_create' : 'mobile_mkdir', {path:C.join(destination, name), content:''}, context); }));
   on('show-changes', () => { closeToolMenu(); return loadChanges(); }); on('changes-refresh', () => loadChanges()); on('changes-history', () => loadChanges(true)); on('change-restore', restoreChange);

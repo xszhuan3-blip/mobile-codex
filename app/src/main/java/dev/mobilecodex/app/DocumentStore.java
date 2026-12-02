@@ -29,17 +29,25 @@ public final class DocumentStore {
     private String label = "Codex";
     private ProjectRegistry projects;
     private final File backups, generalRoot;
+    private final boolean deviceStorage;
     private static final String[] COLUMNS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
         Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS};
 
     public DocumentStore(Context context) {
+        this(context, false);
+    }
+    /** A separate browser for shared phone storage; never switches the active project. */
+    static DocumentStore forDevice(Context context) { return new DocumentStore(context, true); }
+    private DocumentStore(Context context, boolean deviceStorage) {
         this.context = context;
-        backups = new File(context.getFilesDir(), "recovery");
+        this.deviceStorage = deviceStorage;
+        backups = new File(context.getFilesDir(), deviceStorage ? "device-recovery" : "recovery");
         backups.mkdirs();
         // Preserve the long-standing physical workspace path so an upgrade never
         // hides or moves existing files. "Codex" is its user-facing name.
-        generalRoot = new File(context.getFilesDir(), "workspace");
-        generalRoot.mkdirs();
+        generalRoot = deviceStorage ? Environment.getExternalStorageDirectory() : new File(context.getFilesDir(), "workspace");
+        if (!deviceStorage) generalRoot.mkdirs();
+        if (deviceStorage) { projects = ProjectRegistry.fromJson(""); return; }
         String registry = context.getSharedPreferences("projects", 0).getString("registry", "");
         projects = ProjectRegistry.fromJson(registry);
         // Migrate the old single-folder preference into the multi-project registry once.
@@ -193,6 +201,11 @@ public final class DocumentStore {
     }
     public synchronized String key() { return projects.selectedKey(); }
     public synchronized void requireWorkspaceAvailable() throws IOException {
+        if (deviceStorage) {
+            File root = safeGeneralRoot();
+            if (!root.isDirectory() || !root.canRead()) throw new IOException(t("휴대폰 저장소를 열 수 없습니다."));
+            return;
+        }
         ProjectRegistry.Project project = projects.selected();
         if (project == null) {
             if ((!generalRoot.isDirectory() && !generalRoot.mkdirs()) || !generalRoot.canRead())
@@ -301,6 +314,12 @@ public final class DocumentStore {
         catch (IOException ignored) { return false; }
     }
     private File safeGeneralRoot() throws IOException {
+        if (deviceStorage) {
+            boolean allowed = android.os.Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager()
+                : context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (!allowed) throw new IOException(t("설정에서 기기 파일 접근을 허용해 주세요."));
+            return generalRoot.getCanonicalFile();
+        }
         if (Files.isSymbolicLink(generalRoot.toPath()))
             throw new IOException(t("Codex 작업 폴더는 심볼릭 링크일 수 없습니다."));
         File files = context.getFilesDir().getCanonicalFile(), root = generalRoot.getCanonicalFile();

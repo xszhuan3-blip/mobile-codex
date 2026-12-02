@@ -2,13 +2,18 @@
 (() => {
   'use strict';
   const catalog = window.MobileCodexEnglish || {};
+  const chinese = window.MobileCodexChinese || {};
   let native = {};
   try { native = JSON.parse(window.Native?.locale?.() || '{}'); } catch {}
   let choice = native.choice || localStorage.getItem('language') || 'system';
   const deviceLanguage = native.systemLanguage || navigator.language || 'en';
-  const language = () => (choice === 'system' ? deviceLanguage : choice).toLowerCase().startsWith('ko') ? 'ko' : 'en';
+  const language = () => {
+    const locale = (choice === 'system' ? deviceLanguage : choice).toLowerCase();
+    return locale.startsWith('ko') ? 'ko' : locale.startsWith('zh') ? 'zh-Hans' : 'en';
+  };
   const t = (key, args = {}) => {
-    const value = language() === 'ko' ? key : (catalog[key] ?? key);
+    const lang = language();
+    const value = lang === 'ko' ? key : lang === 'zh-Hans' ? (chinese[key] ?? catalog[key] ?? key) : (catalog[key] ?? key);
     return value.replace(/\{([a-zA-Z]+)\}/g, (token, name) => Object.hasOwn(args, name) ? String(args[name]) : token);
   };
   const bindings = [];
@@ -37,6 +42,6 @@
     }
   }
   window.MobileCodexLocale = {t, language, choice:() => choice, apply,
-    set(value) { choice = ['system','en','ko'].includes(value) ? value : 'system'; localStorage.setItem('language', choice); apply(); }};
+    set(value) { choice = ['system','en','ko','zh-Hans'].includes(value) ? value : 'system'; localStorage.setItem('language', choice); apply(); }};
   apply();
 })();

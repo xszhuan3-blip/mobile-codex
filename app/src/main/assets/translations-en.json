@@ -184,6 +184,7 @@
   "앱에 허용된 기기 파일과 명령에 접근할 수 있습니다.": "Access device files and commands allowed by Android app permissions.",
   "잘못된 승인 방식입니다.": "Invalid approval handling mode.",
   "연결된 계정에서 사용할 수 있는 모델입니다.": "A model available to the connected account.",
+  "새 GPT-6.2 옵션은 계정에서 지원하는 경우에 사용할 수 있습니다.": "The new GPT-6.2 options require support from your account.",
   "기본 모델을 사용합니다.": "Use the default model.",
   "스킬": "Skills",
   "파일 및 앱": "Files and apps",
@@ -1255,5 +1256,17 @@
   "일간 한도": "Daily limit",
   "현재 세션": "Current session",
   "이번 주": "This week",
-  "전체 모델": "All models"
+  "전체 모델": "All models",
+  "파일 위치": "File location",
+  "휴대폰 저장소": "Phone storage",
+  "다운로드 폴더": "Downloads",
+  "문서 폴더": "Documents",
+  "사진 폴더": "Photos",
+  "저장소 기준 경로": "Path within phone storage",
+  "경로로 이동": "Go",
+  "휴대폰 저장소 안의 경로를 입력해 주세요.": "Enter a path within phone storage.",
+  "휴대폰 저장소 기준 대상 폴더 경로 (루트는 빈칸)": "Destination folder within phone storage (blank for the root)",
+  "휴대폰 저장소를 열 수 없습니다.": "Cannot open phone storage.",
+  "설정에서 기기 파일 접근을 허용해 주세요.": "Allow device file access in Settings.",
+  "파일 위치가 올바르지 않습니다.": "Invalid file location."
 }
