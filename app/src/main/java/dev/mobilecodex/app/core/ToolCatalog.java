@@ -33,8 +33,10 @@ public final class ToolCatalog {
     }
     private static JSONObject str(String description) { return obj("type", "string", "description", description); }
     private static JSONObject tool(String name, String description, JSONObject properties, String... required) {
-        properties.put("fileScope", obj("type", "string", "enum", array("workspace", "device"),
-            "description", "Optional location, defaults to workspace. device uses shared phone storage, such as Download/note.txt, after the user grants Android file access."));
+        try {
+            properties.put("fileScope", obj("type", "string", "enum", array("workspace", "device"),
+                "description", "Optional location, defaults to workspace. device uses shared phone storage, such as Download/note.txt, after the user grants Android file access."));
+        } catch (org.json.JSONException e) { throw new IllegalArgumentException(e); }
         return obj("type", "function", "name", name, "description", description, "deferLoading", false,
             "inputSchema", obj("type", "object", "properties", properties,
                 "required", new JSONArray(java.util.Arrays.asList(required)), "additionalProperties", false));

@@ -54,7 +54,9 @@ jobs:
             https://github.com/nokryong/mobile-codex/releases/download/v0.3.9/mobile-codex-0.3.9-arm64.apk
           python3 tools/restore_release_devtools.py "$RUNNER_TEMP/devtools-base.apk"
       - name: Verify packaged tools
-        run: python3 tools/prepare_devtools.py --verify
+        run: |
+          python3 -m pip install -r tools/requirements-devtools.txt
+          python3 tools/prepare_devtools.py --verify
       - name: Build and test personal app
         run: |
           ./gradlew --no-daemon -PpersonalAgent=true :app:assembleDebug :app:testDebugUnitTest \
